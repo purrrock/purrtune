@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "buzzer.h"
 #include "tim.h"
 #include "gpio.h"
 
@@ -56,6 +57,24 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/**
+  * @brief  Simple busy-wait delay function (non-blocking, non-interrupt based)
+  * @param  ms: Delay time in milliseconds
+  * @retval None
+  */
+static void Delay_ms(uint32_t ms)
+{
+  (void)SystemCoreClock;  /* Suppress unused variable warning */
+  uint32_t elapsed = 0;
+
+  /* Long enough delay loop for 72 MHz */
+  while (elapsed < ms)
+  {
+    __NOP();
+    elapsed++;
+  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -88,17 +107,37 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_TIM1_Init();
+  Buzzer_Init();  /* Initialize buzzer PWM module */
+
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
+  /* TEST: Play C-major arpeggio (A3, C4, E4, A4, C5, E5, A5) */
   while (1)
   {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+
+    /* Test note frequencies (Hz) */
+    const uint32_t frequencies[] = {220, 261, 329, 440, 523, 659, 880};
+    const uint8_t note_count = sizeof(frequencies) / sizeof(frequencies[0]);
+
+    /* Play each note */
+    for (uint8_t i = 0; i < note_count; i++)
+    {
+      Buzzer_PlayNote(frequencies[i]);  /* Play note */
+      Delay_ms(300);                    /* 300ms pause */
+
+      Buzzer_Stop();                    /* Silence between notes */
+      Delay_ms(100);                    /* 100ms gap */
+    }
+
+    /* Stop all sound - silence */
+    Buzzer_Stop();
+    Delay_ms(1000);
   }
   /* USER CODE END 3 */
 }
