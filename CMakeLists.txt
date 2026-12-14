@@ -46,6 +46,8 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/buzzer.c
     Core/Src/music.c
+    Core/Src/rhythm.c
+    Core/Src/led.c
 )
 
 # Add include paths

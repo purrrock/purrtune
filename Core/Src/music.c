@@ -1,10 +1,11 @@
 /**
   ******************************************************************************
   * @file    music.c
-  * @brief   Non-blocking music sequencer and the stage 3 test melody
+  * @brief   Non-blocking music sequencer and the test melody
   ******************************************************************************
   */
 #include "music.h"
+#include "rhythm.h"
 
 /* Note frequencies, Hz (A harmonic minor) */
 #define REST  0U
@@ -19,8 +20,7 @@
 #define GS5   831U
 #define A5    880U
 
-#define LOUD  BUZZER_LOUD
-#define SOFT  BUZZER_SOFT
+#define ACC   MUSIC_ACCENT
 
 #define ARRAY_SIZE(a)  (sizeof(a) / sizeof((a)[0]))
 
@@ -30,25 +30,25 @@ typedef struct
   uint16_t count;
 } Music_Fragment;
 
-/* Each bar is 16 steps; strong beats are loud */
+/* Each bar is 16 steps. Strong beats are loud automatically. */
 static const Music_Event part_a[] =
 {
   /* Am */
-  {A4, 2, LOUD}, {C5, 2, SOFT}, {E5, 2, SOFT}, {C5, 2, SOFT},
-  {A5, 4, LOUD}, {E5, 2, SOFT}, {C5, 2, SOFT},
+  {A4, 2, 0}, {C5, 2, 0}, {E5, 2, 0}, {C5, 2, 0},
+  {A5, 4, 0}, {E5, 2, 0}, {C5, 2, 0},
   /* E - Am */
-  {B4, 2, LOUD}, {E5, 2, SOFT}, {GS5, 2, SOFT}, {E5, 2, SOFT},
-  {A5, 4, LOUD}, {REST, 4, SOFT},
+  {B4, 2, 0}, {E5, 2, 0}, {GS5, 2, 0}, {E5, 2, 0},
+  {A5, 4, 0}, {REST, 4, 0},
 };
 
 static const Music_Event part_b[] =
 {
   /* F */
-  {F5, 4, LOUD}, {C5, 2, SOFT}, {A4, 2, SOFT},
-  {F4, 2, LOUD}, {A4, 2, SOFT}, {C5, 4, SOFT},
+  {F5, 4, 0}, {C5, 2, 0}, {A4, 2, 0},
+  {F4, 2, 0}, {A4, 2, 0}, {C5, 4, 0},
   /* Dm - E */
-  {D5, 2, LOUD}, {F5, 2, SOFT}, {D5, 2, SOFT}, {A4, 2, SOFT},
-  {E5, 2, LOUD}, {GS4, 2, SOFT}, {B4, 2, SOFT}, {REST, 2, SOFT},
+  {D5, 3, 0}, {F5, 3, ACC}, {D5, 2, 0},  /* syncopation */
+  {E5, 2, 0}, {GS4, 2, 0}, {B4, 2, 0}, {REST, 2, 0},
 };
 
 /* AABA, 8 bars = 19.2 s, then repeats */
@@ -60,44 +60,39 @@ static const Music_Fragment song[] =
   {part_a, ARRAY_SIZE(part_a)},
 };
 
-static uint32_t fragment_index;
+static uint32_t fragment_index;  /* position of the next event */
 static uint32_t event_index;
-static uint32_t event_start;
-static uint32_t event_length;  /* ms */
-static uint8_t released;
-
-static void StartEvent(uint32_t start)
-{
-  const Music_Event *event = &song[fragment_index].events[event_index];
-
-  event_start = start;
-  event_length = event->steps * MUSIC_STEP_MS;
-  released = 0U;
-  Buzzer_PlayNote(event->frequency, event->volume);
-}
+static uint8_t steps_left;       /* of the current event */
+static uint32_t note_start;
+static uint32_t note_length;     /* ms, 0 = already released */
 
 void Music_Init(void)
 {
   fragment_index = 0U;
   event_index = 0U;
-  StartEvent(HAL_GetTick());
+  steps_left = 0U;
+  note_length = 0U;
+  Buzzer_Stop();
 }
 
-void Music_Update(void)
+void Music_Step(uint32_t time, uint8_t step)
 {
-  /* Unsigned subtraction stays correct when the tick counter wraps */
-  uint32_t elapsed = HAL_GetTick() - event_start;
-
-  if ((released == 0U) && (elapsed >= event_length - MUSIC_NOTE_GAP_MS))
+  if (steps_left > 0U)
   {
-    Buzzer_Stop();
-    released = 1U;
+    steps_left--;
   }
-
-  if (elapsed < event_length)
+  if (steps_left > 0U)
   {
     return;
   }
+
+  const Music_Event *event = &song[fragment_index].events[event_index];
+  uint8_t loud = Rhythm_IsStrongBeat(step) || ((event->flags & MUSIC_ACCENT) != 0U);
+
+  steps_left = event->steps;
+  note_start = time;
+  note_length = event->steps * RHYTHM_STEP_MS;
+  Buzzer_PlayNote(event->frequency, loud ? BUZZER_LOUD : BUZZER_SOFT);
 
   event_index++;
   if (event_index >= song[fragment_index].count)
@@ -105,7 +100,14 @@ void Music_Update(void)
     event_index = 0U;
     fragment_index = (fragment_index + 1U) % ARRAY_SIZE(song);
   }
+}
 
-  /* Count from the planned end, not from now, so the tempo does not drift */
-  StartEvent(event_start + event_length);
+void Music_Update(uint32_t now)
+{
+  /* Unsigned subtraction stays correct when the tick counter wraps */
+  if ((note_length != 0U) && (now - note_start >= note_length - MUSIC_NOTE_GAP_MS))
+  {
+    Buzzer_Stop();
+    note_length = 0U;
+  }
 }

@@ -25,6 +25,8 @@
 /* USER CODE BEGIN Includes */
 #include "buzzer.h"
 #include "music.h"
+#include "rhythm.h"
+#include "led.h"
 
 /* USER CODE END Includes */
 
@@ -93,6 +95,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   Buzzer_Init();
   Music_Init();
+  Rhythm_Start(HAL_GetTick());
 
   /* USER CODE END 2 */
 
@@ -103,7 +106,17 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    Music_Update();
+    uint32_t now = HAL_GetTick();
+
+    /* One clock drives both the notes and the LED, so they stay in sync */
+    if (Rhythm_Update(now))
+    {
+      Music_Step(Rhythm_GetStepTime(), Rhythm_GetStep());
+      Led_Step(Rhythm_GetStepTime(), Rhythm_GetStep());
+    }
+
+    Music_Update(now);
+    Led_Update(now);
   }
   /* USER CODE END 3 */
 }
