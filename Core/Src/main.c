@@ -18,12 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "buzzer.h"
 #include "tim.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "buzzer.h"
 
 /* USER CODE END Includes */
 
@@ -57,24 +57,6 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-/**
-  * @brief  Simple busy-wait delay function (non-blocking, non-interrupt based)
-  * @param  ms: Delay time in milliseconds
-  * @retval None
-  */
-static void Delay_ms(uint32_t ms)
-{
-  (void)SystemCoreClock;  /* Suppress unused variable warning */
-  uint32_t elapsed = 0;
-
-  /* Long enough delay loop for 72 MHz */
-  while (elapsed < ms)
-  {
-    __NOP();
-    elapsed++;
-  }
-}
-
 /* USER CODE END 0 */
 
 /**
@@ -107,37 +89,38 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_TIM1_Init();
-  Buzzer_Init();  /* Initialize buzzer PWM module */
 
   /* USER CODE BEGIN 2 */
+  Buzzer_Init();
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
-  /* TEST: Play C-major arpeggio (A3, C4, E4, A4, C5, E5, A5) */
+  /* USER CODE BEGIN WHILE */
+  /* TEST: A minor arpeggio (A3, C4, E4, A4, C5, E5, A5) */
   while (1)
   {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    static const uint16_t frequencies[] = {220, 262, 330, 440, 523, 659, 880};
 
-    /* Test note frequencies (Hz) */
-    const uint32_t frequencies[] = {220, 261, 329, 440, 523, 659, 880};
-    const uint8_t note_count = sizeof(frequencies) / sizeof(frequencies[0]);
-
-    /* Play each note */
-    for (uint8_t i = 0; i < note_count; i++)
+    for (uint32_t i = 0; i < sizeof(frequencies) / sizeof(frequencies[0]); i++)
     {
-      Buzzer_PlayNote(frequencies[i]);  /* Play note */
-      Delay_ms(300);                    /* 300ms pause */
+      /* The same note soft, then loud */
+      Buzzer_PlayNote(frequencies[i], BUZZER_SOFT);
+      HAL_Delay(300);  /* blocking delay is acceptable only in this test */
+      Buzzer_Stop();
+      HAL_Delay(100);
 
-      Buzzer_Stop();                    /* Silence between notes */
-      Delay_ms(100);                    /* 100ms gap */
+      Buzzer_PlayNote(frequencies[i], BUZZER_LOUD);
+      HAL_Delay(300);
+
+      Buzzer_Stop();
+      HAL_Delay(100);
     }
 
-    /* Stop all sound - silence */
-    Buzzer_Stop();
-    Delay_ms(1000);
+    HAL_Delay(1000);
   }
   /* USER CODE END 3 */
 }

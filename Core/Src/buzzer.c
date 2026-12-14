@@ -2,130 +2,116 @@
 /**
   ******************************************************************************
   * @file    buzzer.c
-  * @brief   PWM audio generation using TIM1_CH1 (PA8)
+  * @brief   PWM audio generation using TIM1_CH1 (PA8) and CH1N (PB13)
   *
-  * @note    Clock configuration:
-  *          TIM1 clock = 72 MHz
-  *          Prescaler (PSC) = 71
-  *          Counter frequency = 72 MHz / 72 = 1 MHz
-  *          PWM frequency calculation:
-  *            f_pwm = (Counter_Freq / ARR) / 2 for 50% duty cycle
+  * @note    f_pwm = F_counter / (ARR + 1), 50% duty: CCR1 = (ARR + 1) / 2
+  *          F_counter is read from the actual clock and prescaler settings.
+  *          ARR preload must be enabled for TIM1 in CubeMX.
+  *          The piezo is connected between PA8 and PB13. CubeMX must enable
+  *          CH1N and OSSR, so that a disabled CH1N is driven low, not floating.
   ******************************************************************************
-  * @attention
-  *
-  * All functions are interrupt-free and use polling
-  ******************************************************************************/
+  */
 /* USER CODE END Header */
 
 /* Includes ------------------------------------------------------------------*/
 #include "buzzer.h"
 #include "tim.h"
 
-/* Private define -----------------------------------------------------------*/
+/* Private variables ---------------------------------------------------------*/
+static uint32_t counter_hz;
 
-/* Private function prototypes -----------------------------------------------*/
+/* Private functions ---------------------------------------------------------*/
 
-/* Private user code ---------------------------------------------------------*/
+/* Set period and 50% duty, clamping the frequency to the supported range */
+static void SetPeriod(uint32_t frequency)
+{
+  if (frequency < BUZZER_MIN_FREQUENCY)
+  {
+    frequency = BUZZER_MIN_FREQUENCY;
+  }
+  else if (frequency > BUZZER_MAX_FREQUENCY)
+  {
+    frequency = BUZZER_MAX_FREQUENCY;
+  }
+
+  /* Period in counter ticks, rounded to the nearest */
+  uint32_t period = (counter_hz + frequency / 2U) / frequency;
+
+  __HAL_TIM_SET_AUTORELOAD(&htim1, period - 1U);
+  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, period / 2U);
+}
 
 /* Exported functions --------------------------------------------------------*/
 
 /**
-  * @brief  Initialize TIM1 PWM module
-  * @note   Starts TIM1 counter and enables PWM output on CH1
-  * @retval None
+  * @brief  Start TIM1 CH1 PWM in the silent state
   */
 void Buzzer_Init(void)
 {
-  /* Start TIM1 counter - enables counter operation */
-  // Note: PWM generation starts automatically after counter starts
-  __HAL_TIM_ENABLE(&htim1);
+  uint32_t tim_clock = HAL_RCC_GetPCLK2Freq();
 
-  /* Start PWM generation in channel 1 */
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+  /* APB2 timers run at 2 x PCLK2 when the APB2 prescaler is not 1 */
+  if ((RCC->CFGR & RCC_CFGR_PPRE2) != RCC_CFGR_PPRE2_DIV1)
+  {
+    tim_clock *= 2U;
+  }
+  counter_hz = tim_clock / (htim1.Instance->PSC + 1U);
+
+  /* CubeMX sets a non-zero Pulse: mute and load it before the output starts */
+  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0U);
+  htim1.Instance->EGR = TIM_EGR_UG;
+
+  if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
 }
 
 /**
-  * @brief  Start playing a tone at specified frequency with 50% duty cycle
-  * @param  frequency: Desired output frequency in Hz (5-5000 Hz)
-  * @retval None
-  * @note   Adjusts ARR Register to target frequency
-  *         Calculates CCR1 = ARR / 2 for 50% duty cycle
+  * @brief  Start a note, or a rest if frequency is 0
+  * @param  frequency: Hz
+  * @param  volume: BUZZER_SOFT or BUZZER_LOUD
   */
-void Buzzer_PlayNote(uint32_t frequency)
+void Buzzer_PlayNote(uint32_t frequency, Buzzer_Volume volume)
 {
-  uint32_t arr;
-  uint32_t ccr_value;
-
-  /* Validate frequency range */
-  if (frequency < BUZZER_MIN_FREQUENCY)
+  if (frequency == 0U)
   {
-    frequency = BUZZER_MIN_FREQUENCY;
+    Buzzer_Stop();
+    return;
   }
-  else if (frequency > BUZZER_MAX_FREQUENCY)
+  SetPeriod(frequency);
+
+  /* Load ARR and CCR1 now, so CH1N is not enabled while CCR1 is still 0 */
+  htim1.Instance->EGR = TIM_EGR_UG;
+
+  if (volume == BUZZER_LOUD)
   {
-    frequency = BUZZER_MAX_FREQUENCY;
+    SET_BIT(htim1.Instance->CCER, TIM_CCER_CC1NE);
   }
-
-  /* Calculate ARR (auto-reload register) for target frequency
-   * f_pwm = (Counter_Freq / ARR) / 2 => ARR = Counter_Freq / (2 * frequency)
-   * Counter_Freq = 1 MHz (1,000,000 Hz)
-   */
-  arr = 1000000U / (2U * frequency);
-
-  /* Calculate CCR1 for 50% duty cycle
-   * Duty cycle = CCR1 / (ARR + 1)
-   * For 50%: CCR1 = (ARR + 1) / 2
-   */
-  ccr_value = (arr + 1U) / 2U;
-
-  /* Update ARR register using polling (no interrupts) */
-  htim1.Instance->ARR = arr;
-
-  /* Update CCR1 using polling (no interrupts) */
-  htim1.Instance->CCR1 = ccr_value;
+  else
+  {
+    CLEAR_BIT(htim1.Instance->CCER, TIM_CCER_CC1NE);
+  }
 }
 
 /**
-  * @brief  Stop audio output using zero duty cycle
-  * @note   Sets CCR1 to 0 while keeping timer running
-  * @retval None
-  * @note   This method is interrupt-free
+  * @brief  Mute both outputs, the timer keeps running
   */
 void Buzzer_Stop(void)
 {
-  /* Set pulse width to 0 - generates silence */
-  htim1.Instance->CCR1 = 0U;
+  /* With CCR1 = 0 an enabled CH1N would stay high: disable it first */
+  CLEAR_BIT(htim1.Instance->CCER, TIM_CCER_CC1NE);
+  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0U);
 }
 
 /**
-  * @brief  Change operating frequency without reinitializing timer
-  * @param  frequency: Desired new frequency in Hz (5-5000 Hz)
-  * @retval None
-  * @note   Adjusts ARR and CCR1 dynamically
-  *         Uses current timer state without reconfiguration
+  * @brief  Change the pitch of the sounding note, keeping its volume
+  * @param  frequency: Hz. Ignored during a rest.
   */
 void Buzzer_SetFrequency(uint32_t frequency)
 {
-  uint32_t arr;
-  uint32_t ccr_value;
-
-  /* Validate frequency range */
-  if (frequency < BUZZER_MIN_FREQUENCY)
+  if (__HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) != 0U)
   {
-    frequency = BUZZER_MIN_FREQUENCY;
+    SetPeriod(frequency);
   }
-  else if (frequency > BUZZER_MAX_FREQUENCY)
-  {
-    frequency = BUZZER_MAX_FREQUENCY;
-  }
-
-  /* Calculate ARR */
-  arr = 1000000U / (2U * frequency);
-
-  /* Calculate CCR1 for 50% duty cycle */
-  ccr_value = (arr + 1U) / 2U;
-
-  /* Update registers using polling - no interrupts */
-  htim1.Instance->ARR = arr;
-  htim1.Instance->CCR1 = ccr_value;
 }
