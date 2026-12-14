@@ -24,6 +24,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "buzzer.h"
+#include "music.h"
 
 /* USER CODE END Includes */
 
@@ -92,35 +93,18 @@ int main(void)
 
   /* USER CODE BEGIN 2 */
   Buzzer_Init();
+  Music_Init();
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  /* TEST: A minor arpeggio (A3, C4, E4, A4, C5, E5, A5) */
   while (1)
   {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    static const uint16_t frequencies[] = {220, 262, 330, 440, 523, 659, 880};
-
-    for (uint32_t i = 0; i < sizeof(frequencies) / sizeof(frequencies[0]); i++)
-    {
-      /* The same note soft, then loud */
-      Buzzer_PlayNote(frequencies[i], BUZZER_SOFT);
-      HAL_Delay(300);  /* blocking delay is acceptable only in this test */
-      Buzzer_Stop();
-      HAL_Delay(100);
-
-      Buzzer_PlayNote(frequencies[i], BUZZER_LOUD);
-      HAL_Delay(300);
-
-      Buzzer_Stop();
-      HAL_Delay(100);
-    }
-
-    HAL_Delay(1000);
+    Music_Update();
   }
   /* USER CODE END 3 */
 }
