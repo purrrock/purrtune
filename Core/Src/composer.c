@@ -5,6 +5,11 @@
   *
   *          A composition has four parts of four bars: A A B A.
   *          In every part bar 1 and 3 share a motif, bar 4 is a cadence.
+  *          A part is a question and an answer: bar 2 ends on an unfinished
+  *          note (E, B or D), bar 4 of A comes to rest on the tonic.
+  *          The tempo is chosen for each composition. The last notes slow
+  *          down, then a short pause follows before the next composition.
+  *          The parts differ in dynamics: A, then A softer, B louder, A.
   *          Pitches are indexes of the scale: 0 = A3, 7 = A4, 14 = A5.
   ******************************************************************************
   */
@@ -15,6 +20,9 @@
 
 #define TOP_NOTE    14
 #define MAX_LEAP    4      /* scale steps between neighbouring notes */
+#define CLASS_B     1
+#define CLASS_D     3
+#define CLASS_E     4
 #define CLASS_F     5
 #define CLASS_GS    6
 #define ANCHOR_A    7      /* A4 */
@@ -67,6 +75,17 @@ static const int8_t cells_b[][4] =
 
 static const int8_t cell_half_end[4] = {6, -2};   /* ends on E: take a breath */
 static const int8_t cell_pickup[4]   = {6, 1, 1};  /* short run into the next part */
+static const int8_t cell_hold[4]     = {8};        /* one long note */
+
+/* The cells that finish an A part on the tonic */
+static const int8_t *const landings[] = {cell_hold, cell_pickup, cell_half_end};
+
+/* Step length, % of the nominal one: 84 is about 119 BPM, 118 about 85 BPM */
+static const uint8_t tempos[] = {84, 92, 100, 108, 118};
+
+/* AddCell modes */
+#define CELL_FORCE_ANCHOR  0x01U  /* the first note is exactly the anchor */
+#define CELL_QUESTION      0x02U  /* the last note stays unfinished */
 
 /* Melodic movement in scale steps: runs, zigzags and arches */
 static const int8_t contours[][8] =
@@ -96,7 +115,12 @@ static uint8_t long_ending;
 static uint8_t meow;
 static uint8_t part;             /* 0..3 = A A B A */
 static uint8_t bar;              /* 0..3 */
-static uint8_t tail;             /* 1, 2: long ending, 3: meow */
+static uint8_t tail;             /* 1, 2: long ending, 3: pause, 4: meow */
+static uint8_t pause_left;       /* bars of silence still to play */
+static uint8_t tempo_pct;        /* step length of this composition, % */
+static uint8_t cur_stretch;      /* step length for the next events, % */
+static uint8_t dynamics;         /* MUSIC_PIANO / MUSIC_FORTE for the next events */
+static uint8_t no_leading_tone;  /* 1: no G# in this bar, so a question can end on E, B or D */
 static int8_t last;              /* previous note */
 
 /* xorshift32 */
@@ -135,8 +159,28 @@ static Music_Event *AddEvent(Music_Event *events, uint8_t *count, int8_t note,
   event->arpeggio[0] = 0U;
   event->arpeggio[1] = 0U;
   event->steps = steps;
-  event->flags = flags;
+  event->flags = (uint8_t)(flags | dynamics);
+  event->stretch = cur_stretch;
   return event;
+}
+
+/* Tempo of this composition made slower by the given percentage, for a rit. */
+static uint8_t Slower(uint32_t percent)
+{
+  uint32_t value = (uint32_t)tempo_pct * percent / 100U;
+  return (uint8_t)((value > 255U) ? 255U : value);
+}
+
+/* A: the closest one to the last note */
+static int8_t NearestTonic(void)
+{
+  return (last >= 11) ? TOP_NOTE : ANCHOR_A;
+}
+
+static void StartPause(void)
+{
+  pause_left = (uint8_t)(2U + Random(3U));  /* 2..4 bars */
+  tail = 3U;
 }
 
 /* Turn a long note into a fast arpeggio over the chord tones above it */
@@ -171,6 +215,12 @@ static uint8_t Allowed(int32_t note, uint8_t chord, uint8_t strong, uint8_t aug_
 
   uint8_t from = (uint8_t)(last % 7);
   uint8_t to = (uint8_t)(note % 7);
+
+  /* G# must go up to A, which is not a question */
+  if (no_leading_tone && (to == CLASS_GS))
+  {
+    return 0U;
+  }
 
   if (strong && ((chord_mask[chord] & (1U << to)) == 0U))
   {
@@ -210,11 +260,44 @@ static int8_t PickNote(int32_t target, uint8_t chord, uint8_t strong)
   return last;
 }
 
+/* The allowed E, B or D closest to the target: a note that asks for an answer */
+static int8_t PickQuestion(int32_t target, uint8_t chord, uint8_t strong)
+{
+  for (int32_t d = 0; d <= TOP_NOTE; d++)
+  {
+    for (int32_t sign = -1; sign <= 1; sign += 2)
+    {
+      int32_t note = target + sign * d;
+      if (!Allowed(note, chord, strong, 0U))
+      {
+        continue;
+      }
+      uint8_t pitch_class = (uint8_t)(note % 7);
+      if ((pitch_class == CLASS_E) || (pitch_class == CLASS_B) ||
+          (pitch_class == CLASS_D))
+      {
+        return (int8_t)note;
+      }
+    }
+  }
+  return PickNote(target, chord, strong);  /* nothing fits: a normal note */
+}
+
 /* Half a bar of melody. anchor >= 0 sets the target of the first note. */
 static void AddCell(Music_Event *events, uint8_t *count, const int8_t *cell,
                     uint8_t position, uint8_t chord, const int8_t *contour,
-                    uint8_t *note_number, int8_t anchor, uint8_t staccato)
+                    uint8_t *note_number, int8_t anchor, uint8_t staccato,
+                    uint8_t mode)
 {
+  uint8_t last_sounding = 0U;
+  for (uint8_t i = 0U; (i < 4U) && (cell[i] != 0); i++)
+  {
+    if (cell[i] > 0)
+    {
+      last_sounding = i;
+    }
+  }
+
   for (uint8_t i = 0U; (i < 4U) && (cell[i] != 0); i++)
   {
     if (cell[i] < 0)
@@ -240,7 +323,20 @@ static void AddCell(Music_Event *events, uint8_t *count, const int8_t *cell,
       flags |= MUSIC_STACCATO;
     }
 
-    int8_t note = PickNote(target, chord, Rhythm_IsStrongBeat(position));
+    uint8_t strong = Rhythm_IsStrongBeat(position);
+    int8_t note;
+    if ((i == 0U) && (anchor >= 0) && ((mode & CELL_FORCE_ANCHOR) != 0U))
+    {
+      note = anchor;
+    }
+    else if (((mode & CELL_QUESTION) != 0U) && (i == last_sounding))
+    {
+      note = PickQuestion(target, chord, strong);
+    }
+    else
+    {
+      note = PickNote(target, chord, strong);
+    }
     Music_Event *event = AddEvent(events, count, note, (uint8_t)cell[i], flags);
 
     /* Half of the very long notes become arpeggios, the rest get vibrato */
@@ -280,6 +376,7 @@ static void NewComposition(void)
   prog_b = (uint8_t)Random(ARRAY_SIZE(progressions_b));
   long_ending = (Random(3U) == 0U);
   meow = (Random(4U) == 0U);
+  tempo_pct = tempos[Random(ARRAY_SIZE(tempos))];
 }
 
 void Composer_Init(uint32_t seed)
@@ -288,6 +385,11 @@ void Composer_Init(uint32_t seed)
   part = 0U;
   bar = 0U;
   tail = 0U;
+  pause_left = 0U;
+  tempo_pct = 100U;
+  cur_stretch = 100U;
+  dynamics = 0U;
+  no_leading_tone = 0U;
   last = ANCHOR_A;
 }
 
@@ -295,23 +397,47 @@ uint8_t Composer_NextBar(Music_Event *events)
 {
   uint8_t count = 0U;
 
-  /* Long ending: a whole bar of E, then a whole bar of A */
+  dynamics = 0U;
+  cur_stretch = 100U;
+  no_leading_tone = 0U;
+
+  /* Long ending: a whole bar of E, then a whole bar of A. It slows down. */
   if (tail == 1U)
   {
+    cur_stretch = Slower(110U);
     AddEvent(events, &count, 8, 4U, 0U);   /* B4  */
+    cur_stretch = Slower(120U);
     AddEvent(events, &count, 6, 4U, 0U);   /* G#4 */
+    cur_stretch = Slower(130U);
     AddEvent(events, &count, 4, 4U, 0U);   /* E4  */
+    cur_stretch = Slower(140U);
     AddEvent(events, &count, 6, 4U, 0U);   /* G#4 */
     tail = 2U;
     return count;
   }
+
   if (tail == 2U)
   {
+    cur_stretch = Slower(150U);
+    dynamics = MUSIC_FORTE;
     MakeArpeggio(AddEvent(events, &count, ANCHOR_A, 16U, 0U), ANCHOR_A, CH_AM);
-    tail = meow ? 3U : 0U;
+    StartPause();
     return count;
   }
+
+  /* A pause of a few bars between two compositions */
   if (tail == 3U)
+  {
+    AddEvent(events, &count, -1, 16U, MUSIC_PAUSE);
+    pause_left--;
+    if (pause_left == 0U)
+    {
+      tail = meow ? 4U : 0U;
+    }
+    return count;
+  }
+
+  if (tail == 4U)
   {
     /* A rare "meow" between compositions */
     AddEvent(events, &count, -1, 4U, 0U);
@@ -326,6 +452,11 @@ uint8_t Composer_NextBar(Music_Event *events)
     NewComposition();
   }
 
+  /* Tempo of the composition; the parts differ in dynamics: A, A softer, B louder, A */
+  cur_stretch = tempo_pct;
+  no_leading_tone = (bar == 1U);
+  dynamics = (part == 1U) ? MUSIC_PIANO : ((part == 2U) ? MUSIC_FORTE : 0U);
+
   uint8_t is_b = (part == 2U);
   uint8_t is_final = (part == 3U);
   uint8_t chord = is_b ? progressions_b[prog_b][bar] : progressions_a[prog_a][bar];
@@ -337,17 +468,25 @@ uint8_t Composer_NextBar(Music_Event *events)
 
   if (is_final && (bar == 3U))
   {
-    /* E - G# - A into the closest tonic; after G# just hold the A */
-    int8_t tonic = (last >= 11) ? TOP_NOTE : ANCHOR_A;
+    /* E - G# - A into the closest tonic; after G# just hold the A.
+       Without a long ending the last notes slow down and the A is loud. */
+    int8_t tonic = NearestTonic();
+    uint8_t slow = !long_ending;
 
     if ((last % 7) != CLASS_GS)
     {
+      cur_stretch = slow ? Slower(115U) : tempo_pct;
       AddEvent(events, &count, (int8_t)(tonic - 3), 4U, 0U);
+      cur_stretch = slow ? Slower(130U) : tempo_pct;
       AddEvent(events, &count, (int8_t)(tonic - 1), 4U, 0U);
+      cur_stretch = slow ? Slower(160U) : tempo_pct;
+      dynamics = slow ? MUSIC_FORTE : 0U;
       AddEvent(events, &count, tonic, 8U, 0U);
     }
     else
     {
+      cur_stretch = slow ? Slower(150U) : tempo_pct;
+      dynamics = slow ? MUSIC_FORTE : 0U;
       AddEvent(events, &count, (int8_t)(last + 1), 16U, 0U);
     }
   }
@@ -374,12 +513,12 @@ uint8_t Composer_NextBar(Music_Event *events)
 
     if (bar == 3U)
     {
-      /* replaced below if the chord is Am */
+      /* B: a breath or a run back into A. A finishes on the tonic below. */
       second = (Random(2U) == 0U) ? cell_pickup : cell_half_end;
     }
 
     AddCell(events, &count, first, 0U, chord, contour, &note_number, anchor,
-            motif->staccato);
+            motif->staccato, 0U);
 
     /* Slide into part B and into the last return of A */
     if ((bar == 0U) && (part >= 2U) && (events[0].frequency != 0U))
@@ -387,16 +526,18 @@ uint8_t Composer_NextBar(Music_Event *events)
       events[0].flags |= MUSIC_GLIDE;
     }
 
-    if ((bar == 3U) && (chord == CH_AM))
+    if ((bar == 3U) && !is_b)
     {
-      /* A part that ends on Am comes to rest on the nearest A */
-      AddEvent(events, &count, PickNote((last >= 11) ? TOP_NOTE : ANCHOR_A,
-                                        chord, 1U), 8U, 0U);
+      /* The answer: the part comes to rest on the nearest A (Am arpeggio) */
+      second = landings[Random(ARRAY_SIZE(landings))];
+      AddCell(events, &count, second, 8U, CH_AM, contour, &note_number,
+              NearestTonic(), motif->staccato, CELL_FORCE_ANCHOR);
     }
     else
     {
+      /* The question: bar 2 ends on an unfinished note */
       AddCell(events, &count, second, 8U, chord, contour, &note_number, -1,
-              motif->staccato);
+              motif->staccato, (bar == 1U) ? CELL_QUESTION : 0U);
     }
   }
 
@@ -408,7 +549,14 @@ uint8_t Composer_NextBar(Music_Event *events)
     if (part == 4U)
     {
       part = 0U;
-      tail = long_ending ? 1U : (meow ? 3U : 0U);
+      if (long_ending)
+      {
+        tail = 1U;
+      }
+      else
+      {
+        StartPause();
+      }
     }
   }
   return count;

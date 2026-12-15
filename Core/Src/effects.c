@@ -16,6 +16,7 @@
 
 static Music_Event note;
 static uint32_t start_time;
+static uint32_t step_length;  /* ms */
 static uint16_t previous;  /* last pitch, start of a glide */
 
 /* Straight line from a to b, t = 0..length */
@@ -28,7 +29,7 @@ static uint16_t Slide(uint32_t a, uint32_t b, uint32_t t, uint32_t length)
 static uint16_t Pitch(uint32_t t)
 {
   uint32_t f = note.frequency;
-  uint32_t length = note.steps * RHYTHM_STEP_MS;
+  uint32_t length = note.steps * step_length;
 
   if ((note.flags & MUSIC_MEOW) != 0U)
   {
@@ -67,7 +68,7 @@ static uint16_t Pitch(uint32_t t)
   return note.frequency;
 }
 
-uint16_t Effects_Start(const Music_Event *event, uint32_t time)
+uint16_t Effects_Start(const Music_Event *event, uint32_t time, uint32_t step_ms)
 {
   if (note.frequency != 0U)
   {
@@ -75,6 +76,7 @@ uint16_t Effects_Start(const Music_Event *event, uint32_t time)
   }
   note = *event;
   start_time = time;
+  step_length = step_ms;
 
   return (note.frequency == 0U) ? 0U : Pitch(0U);
 }
