@@ -53,17 +53,20 @@ static const uint8_t progressions_b[][4] =
 };
 
 /* Half-bar rhythm cells, 8 steps each. Negative = rest, 0 = end. */
-static const int8_t cells_a[][4] =
+static const int8_t cells_a[][4] =  /* ordered from sparse to dense */
 {
-  {2, 2, 2, 2}, {4, 2, 2}, {2, 2, 4}, {4, 4}, {3, 3, 2}, {2, 2, 2, -2},
+  {4, 4}, {2, 2, 4}, {4, 2, 2}, {3, 3, 2}, {2, 2, 2, -2}, {2, 2, 2, 2},
 };
+#define DENSITY_LEVELS  3U  /* each level picks from 4 neighbouring cells */
+#define DENSITY_CELLS   4U
 
 static const int8_t cells_b[][4] =
 {
   {4, 4}, {8}, {6, 2}, {4, 2, 2}, {4, -2, 2},
 };
 
-static const int8_t cell_half_end[4] = {6, -2};  /* ends on E: take a breath */
+static const int8_t cell_half_end[4] = {6, -2};   /* ends on E: take a breath */
+static const int8_t cell_pickup[4]   = {6, 1, 1};  /* short run into the next part */
 
 /* Melodic movement in scale steps: runs, zigzags and arches */
 static const int8_t contours[][8] =
@@ -80,6 +83,7 @@ typedef struct
 {
   uint8_t cell[2];
   uint8_t contour;
+  uint8_t staccato;
 } Motif;
 
 static uint32_t rng;
@@ -89,9 +93,10 @@ static uint8_t variation[2];     /* replacement cells for repeats of A */
 static uint8_t prog_a;
 static uint8_t prog_b;
 static uint8_t long_ending;
+static uint8_t meow;
 static uint8_t part;             /* 0..3 = A A B A */
 static uint8_t bar;              /* 0..3 */
-static uint8_t tail;             /* 1, 2: bars of the long ending */
+static uint8_t tail;             /* 1, 2: long ending, 3: meow */
 static int8_t last;              /* previous note */
 
 /* xorshift32 */
@@ -103,22 +108,57 @@ static uint32_t Random(uint32_t n)
   return rng % n;
 }
 
-static void AddEvent(Music_Event *events, uint8_t *count, int8_t note,
-                     uint8_t steps, uint8_t flags)
+static uint16_t NoteHz(int32_t note)
 {
+  uint32_t hz = (note > TOP_NOTE) ? 2U * scale_hz[note - 7] : scale_hz[note];
+
+  return (uint16_t)(hz << COMPOSER_OCTAVE_SHIFT);
+}
+
+/* Returns the new event, or NULL if the bar buffer is full */
+static Music_Event *AddEvent(Music_Event *events, uint8_t *count, int8_t note,
+                             uint8_t steps, uint8_t flags)
+{
+  if (*count >= COMPOSER_MAX_EVENTS)
+  {
+    return NULL;
+  }
+
   Music_Event *event = &events[(*count)++];
 
+  event->frequency = 0U;  /* rest */
   if (note >= 0)
   {
-    event->frequency = (uint16_t)(scale_hz[note] << COMPOSER_OCTAVE_SHIFT);
+    event->frequency = NoteHz(note);
     last = note;
   }
-  else
-  {
-    event->frequency = 0U;  /* rest */
-  }
+  event->arpeggio[0] = 0U;
+  event->arpeggio[1] = 0U;
   event->steps = steps;
   event->flags = flags;
+  return event;
+}
+
+/* Turn a long note into a fast arpeggio over the chord tones above it */
+static void MakeArpeggio(Music_Event *event, int8_t note, uint8_t chord)
+{
+  uint8_t found = 0U;
+
+  if (event == NULL)
+  {
+    return;
+  }
+  for (int32_t n = note + 1; (n < note + 7) && (found < 2U); n++)
+  {
+    if ((chord_mask[chord] & (1U << (n % 7))) != 0U)
+    {
+      event->arpeggio[found++] = NoteHz(n);
+    }
+  }
+  if (found == 2U)
+  {
+    event->flags |= MUSIC_ARPEGGIO;
+  }
 }
 
 static uint8_t Allowed(int32_t note, uint8_t chord, uint8_t strong, uint8_t aug_ok)
@@ -173,7 +213,7 @@ static int8_t PickNote(int32_t target, uint8_t chord, uint8_t strong)
 /* Half a bar of melody. anchor >= 0 sets the target of the first note. */
 static void AddCell(Music_Event *events, uint8_t *count, const int8_t *cell,
                     uint8_t position, uint8_t chord, const int8_t *contour,
-                    uint8_t *note_number, int8_t anchor)
+                    uint8_t *note_number, int8_t anchor, uint8_t staccato)
 {
   for (uint8_t i = 0U; (i < 4U) && (cell[i] != 0); i++)
   {
@@ -195,9 +235,19 @@ static void AddCell(Music_Event *events, uint8_t *count, const int8_t *cell,
     /* The second note of 3+3+2 is a syncopated accent */
     uint8_t flags = ((cell[0] == 3) && (i == 1U)) ? MUSIC_ACCENT : 0U;
 
-    AddEvent(events, count,
-             PickNote(target, chord, Rhythm_IsStrongBeat(position)),
-             (uint8_t)cell[i], flags);
+    if (staccato && (cell[i] <= 2))
+    {
+      flags |= MUSIC_STACCATO;
+    }
+
+    int8_t note = PickNote(target, chord, Rhythm_IsStrongBeat(position));
+    Music_Event *event = AddEvent(events, count, note, (uint8_t)cell[i], flags);
+
+    /* Half of the very long notes become arpeggios, the rest get vibrato */
+    if ((cell[i] >= 8) && (Random(2U) == 0U))
+    {
+      MakeArpeggio(event, note, chord);
+    }
     position += (uint8_t)cell[i];
     (*note_number)++;
   }
@@ -210,20 +260,26 @@ static Motif RandomMotif(uint32_t cell_count)
   motif.cell[0] = (uint8_t)Random(cell_count);
   motif.cell[1] = (uint8_t)Random(cell_count);
   motif.contour = (uint8_t)Random(ARRAY_SIZE(contours));
+  motif.staccato = (Random(3U) == 0U);
   return motif;
 }
 
 static void NewComposition(void)
 {
+  uint32_t density = Random(DENSITY_LEVELS);
+
   for (uint8_t i = 0U; i < 2U; i++)
   {
-    motif_a[i] = RandomMotif(ARRAY_SIZE(cells_a));
+    motif_a[i] = RandomMotif(DENSITY_CELLS);
+    motif_a[i].cell[0] += (uint8_t)density;
+    motif_a[i].cell[1] += (uint8_t)density;
     motif_b[i] = RandomMotif(ARRAY_SIZE(cells_b));
-    variation[i] = (uint8_t)Random(ARRAY_SIZE(cells_a));
+    variation[i] = (uint8_t)(density + Random(DENSITY_CELLS));
   }
   prog_a = (uint8_t)Random(ARRAY_SIZE(progressions_a));
   prog_b = (uint8_t)Random(ARRAY_SIZE(progressions_b));
   long_ending = (Random(3U) == 0U);
+  meow = (Random(4U) == 0U);
 }
 
 void Composer_Init(uint32_t seed)
@@ -251,7 +307,16 @@ uint8_t Composer_NextBar(Music_Event *events)
   }
   if (tail == 2U)
   {
-    AddEvent(events, &count, ANCHOR_A, 16U, 0U);
+    MakeArpeggio(AddEvent(events, &count, ANCHOR_A, 16U, 0U), ANCHOR_A, CH_AM);
+    tail = meow ? 3U : 0U;
+    return count;
+  }
+  if (tail == 3U)
+  {
+    /* A rare "meow" between compositions */
+    AddEvent(events, &count, -1, 4U, 0U);
+    AddEvent(events, &count, ANCHOR_A, 8U, MUSIC_MEOW | MUSIC_ACCENT);
+    AddEvent(events, &count, -1, 4U, 0U);
     tail = 0U;
     return count;
   }
@@ -309,10 +374,18 @@ uint8_t Composer_NextBar(Music_Event *events)
 
     if (bar == 3U)
     {
-      second = cell_half_end;  /* replaced below if the chord is Am */
+      /* replaced below if the chord is Am */
+      second = (Random(2U) == 0U) ? cell_pickup : cell_half_end;
     }
 
-    AddCell(events, &count, first, 0U, chord, contour, &note_number, anchor);
+    AddCell(events, &count, first, 0U, chord, contour, &note_number, anchor,
+            motif->staccato);
+
+    /* Slide into part B and into the last return of A */
+    if ((bar == 0U) && (part >= 2U) && (events[0].frequency != 0U))
+    {
+      events[0].flags |= MUSIC_GLIDE;
+    }
 
     if ((bar == 3U) && (chord == CH_AM))
     {
@@ -322,7 +395,8 @@ uint8_t Composer_NextBar(Music_Event *events)
     }
     else
     {
-      AddCell(events, &count, second, 8U, chord, contour, &note_number, -1);
+      AddCell(events, &count, second, 8U, chord, contour, &note_number, -1,
+              motif->staccato);
     }
   }
 
@@ -334,7 +408,7 @@ uint8_t Composer_NextBar(Music_Event *events)
     if (part == 4U)
     {
       part = 0U;
-      tail = long_ending ? 1U : 0U;
+      tail = long_ending ? 1U : (meow ? 3U : 0U);
     }
   }
   return count;

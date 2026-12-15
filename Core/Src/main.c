@@ -27,6 +27,7 @@
 #include "music.h"
 #include "rhythm.h"
 #include "led.h"
+#include "seed.h"
 
 /* USER CODE END Includes */
 
@@ -94,7 +95,7 @@ int main(void)
   MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
   Buzzer_Init();
-  Music_Init();
+  Music_Init(Seed_Get());
   Rhythm_Start(HAL_GetTick());
 
   /* USER CODE END 2 */

@@ -7,17 +7,18 @@
 #include "music.h"
 #include "rhythm.h"
 #include "composer.h"
+#include "effects.h"
 
 static Music_Event events[COMPOSER_MAX_EVENTS];  /* current bar */
 static uint8_t event_count;
 static uint8_t event_index;      /* next event */
 static uint8_t steps_left;       /* of the current event */
 static uint32_t note_start;
-static uint32_t note_length;     /* ms, 0 = already released */
+static uint32_t note_length;     /* sounding time, ms, 0 = already released */
 
-void Music_Init(void)
+void Music_Init(uint32_t seed)
 {
-  Composer_Init(COMPOSER_SEED);
+  Composer_Init(seed);
   event_count = 0U;
   event_index = 0U;
   steps_left = 0U;
@@ -47,16 +48,25 @@ void Music_Step(uint32_t time, uint8_t step)
 
   steps_left = event->steps;
   note_start = time;
-  note_length = event->steps * RHYTHM_STEP_MS;
-  Buzzer_PlayNote(event->frequency, loud ? BUZZER_LOUD : BUZZER_SOFT);
+  uint32_t length = event->steps * RHYTHM_STEP_MS;
+
+  note_length = ((event->flags & MUSIC_STACCATO) != 0U)
+                  ? (length * 45U / 100U) : (length - MUSIC_NOTE_GAP_MS);
+  Buzzer_PlayNote(Effects_Start(event, time), loud ? BUZZER_LOUD : BUZZER_SOFT);
 }
 
 void Music_Update(uint32_t now)
 {
   /* Unsigned subtraction stays correct when the tick counter wraps */
-  if ((note_length != 0U) && (now - note_start >= note_length - MUSIC_NOTE_GAP_MS))
+  if (note_length == 0U)
+  {
+    return;
+  }
+  if (now - note_start >= note_length)
   {
     Buzzer_Stop();
     note_length = 0U;
+    return;
   }
+  Effects_Update(now);
 }
