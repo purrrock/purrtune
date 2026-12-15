@@ -375,7 +375,8 @@ static void NewComposition(void)
   prog_a = (uint8_t)Random(ARRAY_SIZE(progressions_a));
   prog_b = (uint8_t)Random(ARRAY_SIZE(progressions_b));
   long_ending = (Random(3U) == 0U);
-  meow = (Random(4U) == 0U);
+  // meow = (Random(4U) == 0U);
+  meow = 1U;
   tempo_pct = tempos[Random(ARRAY_SIZE(tempos))];
 }
 
