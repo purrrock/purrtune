@@ -30,6 +30,7 @@
 #include "rhythm.h"
 #include "led.h"
 #include "seed.h"
+#include "trace.h"
 
 /* USER CODE END Includes */
 
@@ -99,7 +100,9 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
   Buzzer_Init();
-  Music_Init(Seed_Get());
+  uint32_t seed = Seed_Get();
+  Music_Init(seed);
+  Trace_Start(seed);
   Rhythm_Start(HAL_GetTick());
 
   /* USER CODE END 2 */
@@ -122,6 +125,7 @@ int main(void)
 
     Music_Update(now);
     Led_Update(now);
+    Trace_Update();
   }
   /* USER CODE END 3 */
 }

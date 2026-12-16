@@ -116,6 +116,8 @@ static uint8_t variation[2];     /* replacement cells for repeats of A */
 static uint8_t prog_a;
 static uint8_t prog_b;
 static uint8_t long_ending;
+static uint8_t density_level;    /* 0 = sparse ... 2 = dense, for the trace */
+static Composer_Info info;       /* what the last bar is, for the trace */
 static uint8_t part;             /* 0..3 = A A B A */
 static uint8_t bar;              /* 0..3 */
 static uint8_t tail;             /* 1, 2: long ending, 3: pause */
@@ -178,6 +180,25 @@ static uint8_t Slower(uint32_t percent)
 static int8_t NearestTonic(void)
 {
   return (last >= 11) ? TOP_NOTE : ANCHOR_A;
+}
+
+static void Describe(const char *section, const char *chord, uint8_t bar_number,
+                     uint8_t new_composition)
+{
+  info.section = section;
+  info.chord = chord;
+  info.bar = bar_number;
+  info.new_composition = new_composition;
+  info.tempo_pct = tempo_pct;
+  info.density = density_level;
+  info.prog_a = prog_a;
+  info.prog_b = prog_b;
+  info.long_ending = long_ending;
+}
+
+const Composer_Info *Composer_GetInfo(void)
+{
+  return &info;
 }
 
 static void StartPause(void)
@@ -366,6 +387,7 @@ static Motif RandomMotif(uint32_t cell_count)
 static void NewComposition(void)
 {
   uint32_t density = Random(DENSITY_LEVELS);
+  density_level = (uint8_t)density;
 
   for (uint8_t i = 0U; i < 2U; i++)
   {
@@ -406,6 +428,7 @@ uint8_t Composer_NextBar(Music_Event *events)
   /* Long ending: a whole bar of E, then a whole bar of A. It slows down. */
   if (tail == 1U)
   {
+    Describe("END1", "E", 0U, 0U);
     cur_stretch = Slower(110U);
     AddEvent(events, &count, 8, 4U, 0U);   /* B4  */
     cur_stretch = Slower(120U);
@@ -420,6 +443,7 @@ uint8_t Composer_NextBar(Music_Event *events)
 
   if (tail == 2U)
   {
+    Describe("END2", "Am", 0U, 0U);
     cur_stretch = Slower(150U);
     dynamics = MUSIC_FORTE;
     MakeArpeggio(AddEvent(events, &count, ANCHOR_A, 16U, 0U), ANCHOR_A, CH_AM);
@@ -430,6 +454,7 @@ uint8_t Composer_NextBar(Music_Event *events)
   /* A pause of a bar or two between two compositions */
   if (tail == 3U)
   {
+    Describe("PAUSE", "", 0U, 0U);
     AddEvent(events, &count, -1, 16U, MUSIC_PAUSE);
     pause_left--;
     if (pause_left == 0U)
@@ -439,7 +464,9 @@ uint8_t Composer_NextBar(Music_Event *events)
     return count;
   }
 
-  if ((part == 0U) && (bar == 0U))
+  uint8_t fresh = ((part == 0U) && (bar == 0U));
+
+  if (fresh)
   {
     NewComposition();
   }
@@ -456,6 +483,13 @@ uint8_t Composer_NextBar(Music_Event *events)
   if (is_final && (bar >= 2U))
   {
     chord = (bar == 2U) ? CH_E : CH_AM;  /* V - i */
+  }
+
+  {
+    static const char *const sections[] = {"A1", "A2", "B", "A3"};
+    static const char *const chords[] = {"Am", "F", "Dm", "E"};
+
+    Describe(sections[part], chords[chord], (uint8_t)(bar + 1U), fresh);
   }
 
   if (is_final && (bar == 3U))

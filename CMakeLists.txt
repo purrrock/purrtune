@@ -51,6 +51,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/composer.c
     Core/Src/effects.c
     Core/Src/seed.c
+    Core/Src/trace.c
 )
 
 # Add include paths
