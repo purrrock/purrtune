@@ -68,7 +68,7 @@ void Music_Step(uint32_t time, uint8_t step)
 
   note_length = ((event->flags & MUSIC_STACCATO) != 0U)
                   ? (length * 45U / 100U) : (length - MUSIC_NOTE_GAP_MS);
-  Buzzer_PlayNote(Effects_Start(event, time, step_ms), loud ? BUZZER_LOUD : BUZZER_SOFT);
+  Buzzer_PlayNote(Effects_Start(event, time), loud ? BUZZER_LOUD : BUZZER_SOFT);
 }
 
 void Music_Update(uint32_t now)

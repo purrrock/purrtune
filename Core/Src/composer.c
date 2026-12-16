@@ -87,6 +87,10 @@ static const uint8_t tempos[] = {84, 92, 100, 108, 118};
 #define CELL_FORCE_ANCHOR  0x01U  /* the first note is exactly the anchor */
 #define CELL_QUESTION      0x02U  /* the last note stays unfinished */
 
+/* Silence between two compositions: 1 or 2 bars, 2.4 s per bar at 100 BPM */
+#define PAUSE_MIN_BARS     1U
+#define PAUSE_EXTRA_BARS   1U
+
 /* Melodic movement in scale steps: runs, zigzags and arches */
 static const int8_t contours[][8] =
 {
@@ -112,10 +116,9 @@ static uint8_t variation[2];     /* replacement cells for repeats of A */
 static uint8_t prog_a;
 static uint8_t prog_b;
 static uint8_t long_ending;
-static uint8_t meow;
 static uint8_t part;             /* 0..3 = A A B A */
 static uint8_t bar;              /* 0..3 */
-static uint8_t tail;             /* 1, 2: long ending, 3: pause, 4: meow */
+static uint8_t tail;             /* 1, 2: long ending, 3: pause */
 static uint8_t pause_left;       /* bars of silence still to play */
 static uint8_t tempo_pct;        /* step length of this composition, % */
 static uint8_t cur_stretch;      /* step length for the next events, % */
@@ -179,7 +182,7 @@ static int8_t NearestTonic(void)
 
 static void StartPause(void)
 {
-  pause_left = (uint8_t)(2U + Random(3U));  /* 2..4 bars */
+  pause_left = (uint8_t)(PAUSE_MIN_BARS + Random(PAUSE_EXTRA_BARS + 1U));
   tail = 3U;
 }
 
@@ -375,8 +378,6 @@ static void NewComposition(void)
   prog_a = (uint8_t)Random(ARRAY_SIZE(progressions_a));
   prog_b = (uint8_t)Random(ARRAY_SIZE(progressions_b));
   long_ending = (Random(3U) == 0U);
-  // meow = (Random(4U) == 0U);
-  meow = 1U;
   tempo_pct = tempos[Random(ARRAY_SIZE(tempos))];
 }
 
@@ -426,25 +427,15 @@ uint8_t Composer_NextBar(Music_Event *events)
     return count;
   }
 
-  /* A pause of a few bars between two compositions */
+  /* A pause of a bar or two between two compositions */
   if (tail == 3U)
   {
     AddEvent(events, &count, -1, 16U, MUSIC_PAUSE);
     pause_left--;
     if (pause_left == 0U)
     {
-      tail = meow ? 4U : 0U;
+      tail = 0U;
     }
-    return count;
-  }
-
-  if (tail == 4U)
-  {
-    /* A rare "meow" between compositions */
-    AddEvent(events, &count, -1, 4U, 0U);
-    AddEvent(events, &count, ANCHOR_A, 8U, MUSIC_MEOW | MUSIC_ACCENT);
-    AddEvent(events, &count, -1, 4U, 0U);
-    tail = 0U;
     return count;
   }
 

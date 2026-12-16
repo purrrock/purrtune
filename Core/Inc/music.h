@@ -20,7 +20,6 @@ extern "C" {
 #define MUSIC_STACCATO        0x02U  /* sounds for less than half */
 #define MUSIC_ARPEGGIO        0x04U  /* cycles frequency and arpeggio[] */
 #define MUSIC_GLIDE           0x08U  /* slides from the previous pitch */
-#define MUSIC_MEOW            0x10U
 #define MUSIC_PAUSE           0x20U  /* silence between compositions */
 #define MUSIC_PIANO           0x40U  /* loud only on accents */
 #define MUSIC_FORTE           0x80U  /* always loud */

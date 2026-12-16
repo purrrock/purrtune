@@ -1,9 +1,9 @@
 /**
   ******************************************************************************
   * @file    led.c
-  * @brief   Non-blocking LED controller: beat flashes, breathing in a pause
+  * @brief   Non-blocking LED controller: soft beat flashes, breathing in a pause
   *
-  *          The breathing is software PWM with a 1 ms tick: 10 levels at 100 Hz.
+  *          Brightness comes from software PWM driven by the 1 ms tick.
   ******************************************************************************
   */
 
@@ -13,7 +13,8 @@
 #include "rhythm.h"
 
 static uint32_t flash_start;
-static uint32_t flash_length;  /* 0 = LED is off */
+static uint32_t flash_decay;   /* ms, 0 = no flash */
+static uint32_t flash_peak;
 static uint32_t breath_start;
 static uint8_t breathing;
 static uint8_t lit;
@@ -28,7 +29,27 @@ static void Set(uint8_t on)
   }
 }
 
-/* Brightness 0..LED_LEVELS: dark, light up, dark. The square makes it smooth */
+/* Flash: a short rise, then a fade that slows down towards the end */
+static uint32_t FlashLevel(uint32_t now)
+{
+  uint32_t t = now - flash_start;
+
+  if (t < LED_ATTACK_MS)
+  {
+    return flash_peak * t / LED_ATTACK_MS;
+  }
+  t -= LED_ATTACK_MS;
+  if (t >= flash_decay)
+  {
+    flash_decay = 0U;
+    return 0U;
+  }
+  uint32_t left = flash_decay - t;
+
+  return flash_peak * left * left / (flash_decay * flash_decay);
+}
+
+/* Breathing: dark, light up, dark. The square makes it smooth */
 static uint32_t BreathLevel(uint32_t now)
 {
   uint32_t t = (now - breath_start) % LED_BREATH_MS;
@@ -45,18 +66,12 @@ void Led_Step(uint32_t time, uint8_t step)
     if (!breathing)
     {
       breathing = 1U;
-      breath_start = time;
-      flash_length = 0U;
-      Set(0U);
+      breath_start = time;  /* the last flash keeps fading meanwhile */
     }
     return;
   }
 
-  if (breathing)
-  {
-    breathing = 0U;
-    Set(0U);
-  }
+  breathing = 0U;
 
   if (!Rhythm_IsBeat(step))
   {
@@ -64,21 +79,23 @@ void Led_Step(uint32_t time, uint8_t step)
   }
 
   flash_start = time;
-  flash_length = Rhythm_IsBarStart(step) ? LED_BAR_MS : LED_BEAT_MS;
-  Set(1U);
+  flash_decay = Rhythm_IsBarStart(step) ? LED_BAR_DECAY : LED_BEAT_DECAY;
+  flash_peak = Rhythm_IsBarStart(step) ? LED_BAR_PEAK : LED_BEAT_PEAK;
 }
 
 void Led_Update(uint32_t now)
 {
+  uint32_t level = 0U;
+
+  if (flash_decay != 0U)
+  {
+    level = FlashLevel(now);
+  }
   if (breathing)
   {
-    Set((now % LED_PWM_MS) < BreathLevel(now));
-    return;
-  }
+    uint32_t breath = BreathLevel(now);
 
-  if ((flash_length != 0U) && (now - flash_start >= flash_length))
-  {
-    Set(0U);
-    flash_length = 0U;
+    level = (breath > level) ? breath : level;
   }
+  Set((now % LED_PWM_MS) < level);
 }
